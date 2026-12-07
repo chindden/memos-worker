@@ -1164,6 +1164,43 @@
 	}
 	to {transform: scale(1)}
 	}
+  .html-preview-modal {
+	padding-top: 0;
+  }
+  .html-preview-bar {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	box-sizing: border-box;
+	padding: 10px 70px 10px 16px;
+	color: #f1f1f1;
+	font-size: 0.9rem;
+  }
+  .html-preview-bar #html-preview-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+  }
+  .html-preview-bar a {
+	color: #9ec1ff;
+	text-decoration: none;
+	white-space: nowrap;
+  }
+  .html-preview-bar a:hover {
+	text-decoration: underline;
+  }
+  #html-preview-frame {
+	flex: 1;
+	width: calc(100% - 40px);
+	max-width: 1400px;
+	border: 0;
+	border-radius: 4px;
+	background: #fff;
+	margin-bottom: 20px;
+  }
   .image-preview-close {
 	position: absolute;
 	top: 15px;
@@ -2892,6 +2929,22 @@
 	background-color: rgba(0, 0, 0, 0.6);
   }
 
+  .preview-html-btn {
+	position: absolute;
+	bottom: 4px;
+	right: 76px;
+	z-index: 2;
+	background-color: rgba(54, 124, 255, 0.55);
+	color: white;
+	opacity: 0;
+	visibility: hidden;
+	transform: scale(0.8);
+	transition: opacity 0.2s ease, visibility 0.2s ease, transform 0.2s ease, background-color 0.2s ease;
+  }
+  .preview-html-btn:hover {
+	background-color: rgba(54, 124, 255, 0.85);
+  }
+
   .delete-file-btn {
 	position: absolute;
 	bottom: 4px;
@@ -2908,6 +2961,8 @@
 	background-color: rgba(229, 62, 62, 0.8);
   }
 
+  .attachment-link:hover .preview-html-btn,
+  .attachment-item:hover .preview-html-btn,
   .attachment-img:hover .share-file-btn,
   .attachment-link:hover .share-file-btn,
   .attachment-item:hover .share-file-btn,
@@ -3407,6 +3462,15 @@
 	<span class='image-preview-close'>&times;</span>
 	<img class='image-preview-content' id='modal-image'>
 	<div id='image-preview-caption'></div>
+</div>
+<!-- HTML 附件在线预览模态框：iframe 沙箱不含 allow-same-origin，页面读不到本站登录状态 -->
+<div id='html-preview-modal' class='image-preview-modal html-preview-modal'>
+	<span class='image-preview-close' id='html-preview-close'>&times;</span>
+	<div class='html-preview-bar'>
+		<span id='html-preview-title'></span>
+		<a id='html-preview-newtab' href='#' target='_blank' rel='noopener noreferrer'>Open in new tab</a>
+	</div>
+	<iframe id='html-preview-frame' sandbox='allow-scripts allow-popups allow-forms allow-modals' referrerpolicy='no-referrer'></iframe>
 </div>
 <div id='video-preview-modal' class='image-preview-modal'>
 	<span class='video-preview-close'>&times;</span>
@@ -4820,13 +4884,20 @@
 			const gridEl = document.getElementById(`month-${monthKey.replace(/\s/g, '-')}`).querySelector('.attachments-grid');
 			const itemLink = document.createElement('a');
 			itemLink.dataset.noteId = item.noteId;
-			let shareButtonHTML = '', deleteButtonHTML = '';
+			let shareButtonHTML = '', deleteButtonHTML = '', previewHtmlButtonHTML = '';
 			if (item.type === 'file' && item.id) {
 				shareButtonHTML = `
                 <button class="share-file-btn icon-btn" title="Get public link" data-note-id="${item.noteId}" data-file-id="${item.id}">
                     <svg xmlns="http://www.w3.org/2000/svg" height="18px" viewBox="0 0 24 24" width="18px" fill="currentColor"><path d="M0 0h24v24H0V0z" fill="none"/><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3s3-1.34 3-3-1.34-3-3-3z"/></svg>
                 </button>
             `;
+				if (isHtmlAttachment(item.name)) {
+					previewHtmlButtonHTML = `
+                <button class="preview-html-btn icon-btn" title="Preview HTML" data-url="/api/files/${item.noteId}/${item.id}" data-name="${encodeURIComponent(item.name)}">
+                    <svg xmlns="http://www.w3.org/2000/svg" height="18px" viewBox="0 0 24 24" width="18px" fill="currentColor"><path d="M0 0h24v24H0V0z" fill="none"/><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+                </button>
+            `;
+				}
 				deleteButtonHTML = `
                 <button class="delete-file-btn icon-btn" title="Delete file" data-note-id="${item.noteId}" data-file-id="${item.id}">
                     <svg xmlns="http://www.w3.org/2000/svg" height="18px" viewBox="0 0 24 24" width="18px" fill="currentColor"><path d="M0 0h24v24H0V0z" fill="none"/><path d="M16 9v10H8V9h8m-1.5-6h-5l-1 1H5v2h14V4h-3.5l-1-1zM18 7H6v12c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7z"/></svg>
@@ -4861,6 +4932,7 @@
                         <div class="name">${item.name}</div>
                         <div class="size">${formatBytes(item.size)}</div>
                     </div>
+                ${previewHtmlButtonHTML}
                 ${shareButtonHTML}
                 ${deleteButtonHTML}
                 `;
@@ -4899,6 +4971,13 @@
 	});
 
 	attachmentsContent.addEventListener('click', async e => {
+		const previewHtmlBtn = e.target.closest('.preview-html-btn');
+		if (previewHtmlBtn) {
+			e.preventDefault();
+			e.stopPropagation();
+			openHtmlPreview(previewHtmlBtn.dataset.url, decodeURIComponent(previewHtmlBtn.dataset.name));
+			return;
+		}
 		const imageLink = e.target.closest('a[data-previewable="true"]');
 		const videoContainer = e.target.closest('div[data-video-previewable="true"]');
 		if (imageLink) {
@@ -6494,6 +6573,33 @@
 	// --- State ---
 	let allNotesCache = [];
 	let noteCounter = 1;
+	// --- HTML 附件在线预览（沙箱 iframe，不含 allow-same-origin） ---
+	function isHtmlAttachment(name) {
+		return /\.html?$/i.test(name || '');
+	}
+	const htmlPreviewModal = document.getElementById('html-preview-modal');
+	const htmlPreviewFrame = document.getElementById('html-preview-frame');
+	const htmlPreviewTitle = document.getElementById('html-preview-title');
+	const htmlPreviewNewTab = document.getElementById('html-preview-newtab');
+	function openHtmlPreview(fileUrl, name) {
+		const renderUrl = `${fileUrl}?render=html`;
+		htmlPreviewTitle.textContent = name || 'HTML preview';
+		htmlPreviewNewTab.href = renderUrl;
+		htmlPreviewFrame.src = renderUrl;
+		htmlPreviewModal.style.display = 'flex';
+	}
+	function closeHtmlPreview() {
+		htmlPreviewModal.style.display = 'none';
+		htmlPreviewFrame.src = 'about:blank';
+	}
+	document.getElementById('html-preview-close').onclick = closeHtmlPreview;
+	htmlPreviewModal.addEventListener('click', (e) => {
+		if (e.target === htmlPreviewModal) closeHtmlPreview();
+	});
+	document.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape' && htmlPreviewModal.style.display === 'flex') closeHtmlPreview();
+	});
+
 	const textFileExtensions = ['txt', 'js', 'json', 'py', 'css', 'html', 'md', 'sh', 'java', 'c', 'cpp', 'go', 'rb', 'xml', 'log', 'yaml', 'toml', 'yml'];
 
 	let currentFilter = {
@@ -7368,6 +7474,11 @@
 						</button>
 					`;
 
+				const previewHtmlBtnHTML = isHtmlAttachment(file.name) ? `
+						<button class="preview-html-btn icon-btn" title="Preview HTML" data-url="${fileUrl}" data-name="${encodeURIComponent(file.name)}">
+							<svg xmlns="http://www.w3.org/2000/svg" height="18px" viewBox="0 0 24 24" width="18px" fill="currentColor"><path d="M0 0h24v24H0V0z" fill="none"/><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+						</button>` : '';
+
 				if (file.type?.startsWith('image/')) {
 					// 对于图片，将按钮放在一个容器里
 					attachmentsHTML += `<div class='attachment-img'>
@@ -7380,6 +7491,7 @@
 					attachmentsHTML += `<a href='${fileUrl}' class='attachment-link' download='${file.name}'>
 							<span class='file-name'>${file.name}</span>
 							<span class='file-size'>${formatBytes(file.size)}</span>
+							${previewHtmlBtnHTML}
 							${shareButtonHTML}
 							${deleteButtonHTML}
 						</a>`;
@@ -7943,6 +8055,13 @@
 					target.textContent = 'Show more';
 				}
 			}
+			return;
+		}
+		const previewHtmlBtn = target.closest('.preview-html-btn');
+		if (previewHtmlBtn) {
+			e.preventDefault();
+			e.stopPropagation();
+			openHtmlPreview(previewHtmlBtn.dataset.url, decodeURIComponent(previewHtmlBtn.dataset.name));
 			return;
 		}
 		const shareBtn = target.closest('.share-file-btn');

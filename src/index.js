@@ -805,13 +805,30 @@ async function handleFileRequest(noteId, fileId, request, env) {
 		const fileExtension = fileMeta.name.split('.').pop().toLowerCase();
 		const textLikeExtensions = ['yml', 'yaml', 'md', 'log', 'toml', 'sh', 'py', 'js', 'json', 'css', 'html'];
 
+		const reqParams = new URL(request.url).searchParams;
+		// HTML 在线预览：?render=html 时把 .html/.htm 附件按网页渲染。
+		// 安全：CSP sandbox（不含 allow-same-origin）让页面运行在不透明源里，
+		// 读不到本站 Cookie/localStorage，也无法带登录凭据调用本站 API；脚本可运行。
+		const isHtmlFile = /\.html?$/i.test(fileMeta.name || '');
+		const renderHtml = reqParams.get('render') === 'html' && isHtmlFile;
+
+		if (renderHtml) {
+			headers.set('Content-Type', 'text/html; charset=utf-8');
+			headers.set('Content-Security-Policy', 'sandbox allow-scripts allow-popups allow-forms allow-modals');
+			headers.set('X-Content-Type-Options', 'nosniff');
+			headers.set('Referrer-Policy', 'no-referrer');
+			headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
+			headers.set('Content-Disposition', `inline; filename="${encodeURIComponent(fileMeta.name)}"`);
+			return new Response(object.body, { headers });
+		}
+
 		if (contentType.startsWith('text/') || textLikeExtensions.includes(fileExtension)) {
 			headers.set('Content-Type', 'text/plain; charset=utf-8');
 		} else {
 			headers.set('Content-Type', contentType);
 		}
 
-		const isPreview = new URL(request.url).searchParams.get('preview') === 'true';
+		const isPreview = reqParams.get('preview') === 'true';
 		const disposition = isPreview ? 'inline' : 'attachment';
 		headers.set('Content-Disposition', `${disposition}; filename="${encodeURIComponent(fileMeta.name)}"`);
 	} else {
