@@ -63,6 +63,11 @@ async function handleApiRequest(request, env) {
 		return handleLogout(request, env);
 	}
 
+	// --- 外部脚本/CLI 用的发布接口：自带 Bearer Token 认证，不走 Session ---
+	if (pathname === '/api/v1/memos') {
+		return handleExternalCreateMemo(request, env);
+	}
+
 	// --- 从这里开始，所有 API 都需要认证 ---
 	const session = await isSessionAuthenticated(request, env);
 	if (!session) {
@@ -1704,6 +1709,184 @@ async function handleShareFileRequest(noteId, fileId, request, env) {
 	} catch (e) {
 		console.error(`Share File Error (noteId: ${noteId}, fileId: ${fileId}):`, e.message);
 		return jsonResponse({ error: 'Database error while generating link', message: e.message }, 500);
+	}
+}
+
+/**
+ * ============================================================================
+ *  外部发布接口：POST /api/v1/memos
+ * ============================================================================
+ *  用一条请求创建 memo（可带多个任意类型附件，包括 .html），并自动生成分享链接。
+ *  分享页上的 HTML 附件会按网页渲染（沙箱，见 handlePublicFileRequest）。
+ *
+ *  认证：Authorization: Bearer <token>，与 Worker 机密 API_TOKEN 做恒定时间比较。
+ *    - 未设置 API_TOKEN      -> 503 {"error":"API disabled: ..."}
+ *    - 缺少/错误的 token     -> 401
+ *
+ *  请求（二选一）：
+ *    1) multipart/form-data
+ *         content   可选  memo 正文（Markdown；其中的 #标签 会按普通 memo 规则识别）
+ *         file      可选  可重复，多个附件，任意类型（也接受字段名 files）
+ *         expires   可选  分享链接有效秒数，整数；0 或不填 = 永不过期；非 0 时最少 60
+ *                         （同义字段：expirationTtl）
+ *    2) application/json（仅文本）
+ *         {"content": "...", "expires": 3600}
+ *    content 与 file 至少要有一个。
+ *
+ *  成功 201：
+ *    {"id":123,"share_url":"https://<host>/share/<publicId>","expires_in":0,
+ *     "files":[{"name":"a.html","size":1234,"type":"text/html"}]}
+ *    expires_in 为 0 表示永不过期。
+ *
+ *  错误：{"error":"..."}，状态码：
+ *    400 参数错误（缺内容、expires 非法等）  401 token 缺失/错误
+ *    413 请求体或单文件过大                  415 不支持的 Content-Type
+ *    503 未配置 API_TOKEN                    500 服务器错误
+ *
+ *  示例（token 用环境变量，别写进文件）：
+ *    curl -X POST https://<host>/api/v1/memos -H "Authorization: Bearer $MEMOS_TOKEN" \
+ *         -F 'content=hello #demo' -F file=@report.html -F file=@chart.html -F expires=86400
+ *  完整说明见 README_zh.md / README.md 的 “发布 API” 一节。
+ * ============================================================================
+ */
+const API_MAX_BODY_BYTES = 100 * 1024 * 1024; // Workers 单次请求体上限（付费/免费计划均为 100MB 级别）
+const API_MIN_TTL_SECONDS = 60; // Cloudflare KV 的 expirationTtl 最小值
+
+async function timingSafeEqualStrings(a, b) {
+	const enc = new TextEncoder();
+	// 先各自做 SHA-256，使两边长度相同，再做恒定时间比较，避免泄露 token 长度/内容
+	const [ha, hb] = await Promise.all([
+		crypto.subtle.digest('SHA-256', enc.encode(a)),
+		crypto.subtle.digest('SHA-256', enc.encode(b))
+	]);
+	const x = new Uint8Array(ha), y = new Uint8Array(hb);
+	let diff = 0;
+	for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+	return diff === 0;
+}
+
+function parseApiExpires(raw) {
+	if (raw === undefined || raw === null || raw === '') return { ok: true, value: 0 };
+	const str = String(raw).trim();
+	if (!/^\d+$/.test(str)) return { ok: false, error: '`expires` must be a non-negative integer (seconds); 0 = never expires.' };
+	const n = parseInt(str, 10);
+	if (n === 0) return { ok: true, value: 0 };
+	if (n < API_MIN_TTL_SECONDS) return { ok: false, error: `\`expires\` must be 0 (never) or at least ${API_MIN_TTL_SECONDS} seconds.` };
+	return { ok: true, value: n };
+}
+
+async function handleExternalCreateMemo(request, env) {
+	if (request.method !== 'POST') {
+		return jsonResponse({ error: 'Method not allowed. Use POST.' }, 405, new Headers({ 'Allow': 'POST' }));
+	}
+	if (!env.API_TOKEN) {
+		return jsonResponse({ error: 'API disabled: the API_TOKEN secret is not configured on this Worker.' }, 503);
+	}
+	const authHeader = request.headers.get('Authorization') || '';
+	const m = authHeader.match(/^Bearer\s+(.+)$/i);
+	if (!m || !(await timingSafeEqualStrings(m[1].trim(), String(env.API_TOKEN)))) {
+		return jsonResponse({ error: 'Unauthorized: missing or invalid Bearer token.' }, 401, new Headers({ 'WWW-Authenticate': 'Bearer' }));
+	}
+
+	const declaredLength = parseInt(request.headers.get('Content-Length') || '0', 10);
+	if (declaredLength > API_MAX_BODY_BYTES) {
+		return jsonResponse({ error: `Request body too large (max ${API_MAX_BODY_BYTES} bytes).` }, 413);
+	}
+
+	const ctype = (request.headers.get('Content-Type') || '').toLowerCase();
+	let content = '';
+	let files = [];
+	let expiresRaw;
+	try {
+		if (ctype.startsWith('multipart/form-data')) {
+			const formData = await request.formData();
+			content = formData.get('content')?.toString() || '';
+			files = [...formData.getAll('file'), ...formData.getAll('files')]
+				.filter(f => f && typeof f !== 'string' && f.name && f.size > 0);
+			expiresRaw = formData.get('expires') ?? formData.get('expirationTtl') ?? undefined;
+			if (typeof expiresRaw === 'object' && expiresRaw !== null) expiresRaw = undefined;
+		} else if (ctype.startsWith('application/json')) {
+			const body = await request.json();
+			if (!body || typeof body !== 'object' || Array.isArray(body)) {
+				return jsonResponse({ error: 'JSON body must be an object like {"content": "...", "expires": 3600}.' }, 400);
+			}
+			content = typeof body.content === 'string' ? body.content : '';
+			expiresRaw = body.expires ?? body.expirationTtl;
+		} else {
+			return jsonResponse({ error: 'Unsupported Content-Type. Use multipart/form-data or application/json.' }, 415);
+		}
+	} catch (e) {
+		return jsonResponse({ error: 'Could not parse request body.', message: e.message }, 400);
+	}
+
+	const exp = parseApiExpires(expiresRaw);
+	if (!exp.ok) return jsonResponse({ error: exp.error }, 400);
+	const expirationTtl = exp.value;
+
+	if (!content.trim() && files.length === 0) {
+		return jsonResponse({ error: 'Provide `content` and/or at least one `file`.' }, 400);
+	}
+	const totalBytes = files.reduce((n, f) => n + f.size, 0);
+	if (totalBytes > API_MAX_BODY_BYTES) {
+		return jsonResponse({ error: `Attachments too large (max ${API_MAX_BODY_BYTES} bytes in total).` }, 413);
+	}
+
+	const db = env.DB;
+	let noteId = null;
+	const r2Keys = [];
+	try {
+		// --- 与普通创建笔记（POST /api/notes）相同的流程：先插入、再传 R2、再更新 files、再处理标签 ---
+		const now = Date.now();
+		const picUrls = extractImageUrls(content);
+		const row = await db.prepare(
+			"INSERT INTO notes (content, files, is_pinned, created_at, updated_at, pics) VALUES (?, ?, 0, ?, ?, ?) RETURNING id"
+		).bind(content, "[]", now, now, picUrls).first();
+		noteId = row && row.id;
+		if (!noteId) throw new Error('Failed to create note and get ID.');
+
+		// 与网页端不同：这里所有文件（含图片）都按“附件”保存，因为 API 没有单独的图片上传步骤
+		const filesMeta = [];
+		for (const file of files) {
+			const fileId = crypto.randomUUID();
+			const key = `${noteId}/${fileId}`;
+			await env.NOTES_R2_BUCKET.put(key, file.stream());
+			r2Keys.push(key);
+			filesMeta.push({ id: fileId, name: file.name, size: file.size, type: file.type || 'application/octet-stream' });
+		}
+		if (filesMeta.length > 0) {
+			await db.prepare("UPDATE notes SET files = ? WHERE id = ?").bind(JSON.stringify(filesMeta), noteId).run();
+		}
+		await processNoteTags(db, noteId, content);
+
+		// --- 与 handleShareNoteRequest 相同的分享逻辑（public_memo + note_share，TTL 语义一致） ---
+		const publicId = crypto.randomUUID();
+		const options = {};
+		if (expirationTtl > 0) options.expirationTtl = expirationTtl;
+		await Promise.all([
+			env.NOTES_KV.put(`public_memo:${publicId}`, JSON.stringify({ noteId: parseInt(noteId, 10) }), options),
+			env.NOTES_KV.put(`note_share:${noteId}`, publicId, options)
+		]);
+
+		const { protocol, host } = new URL(request.url);
+		return jsonResponse({
+			id: noteId,
+			share_url: `${protocol}//${host}/share/${publicId}`,
+			expires_in: expirationTtl,
+			files: filesMeta.map(f => ({ name: f.name, size: f.size, type: f.type }))
+		}, 201);
+	} catch (e) {
+		console.error('External create memo error:', e.message);
+		// 尽力回滚，避免留下半成品
+		try {
+			if (r2Keys.length > 0) await env.NOTES_R2_BUCKET.delete(r2Keys);
+			if (noteId) {
+				await db.prepare("DELETE FROM note_tags WHERE note_id = ?").bind(noteId).run();
+				await db.prepare("DELETE FROM notes WHERE id = ?").bind(noteId).run();
+			}
+		} catch (cleanupErr) {
+			console.error('External create memo cleanup error:', cleanupErr.message);
+		}
+		return jsonResponse({ error: 'Failed to create memo.', message: e.message }, 500);
 	}
 }
 

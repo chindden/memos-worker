@@ -82,6 +82,7 @@ After deployment, go to your new Worker's settings to add secrets.
 	| `TELEGRAM_BOT_TOKEN`    | (Optional) Your Telegram bot's token         |
 	| `TELEGRAM_WEBHOOK_SECRET` | (Optional) A long, random string for webhook security |
 	| `AUTHORIZED_TELEGRAM_IDS` | (Optional) Your Telegram user ID to authorize |
+	| `API_TOKEN`             | (Optional) Bearer token enabling the Publishing API, see "Publishing API" below |
 
 3.  Trigger a new deployment from the "Deployments" tab to make the variables effective.
 
@@ -103,6 +104,81 @@ If you configured the Telegram variables, you need to activate the webhook once.
 >
 > 1.  Clone the repository locally and fill in the `wrangler.toml` file with your configurations for KV, D1, and R2.
 > 2.  Run the command: `npx wrangler deploy`
+
+## 📮 Publishing API (create a memo and get a share link with one request)
+
+`POST /api/v1/memos` creates a memo in one request (with any number of attachments of any type, including `.html`) and automatically creates a public share link. `.html` attachments on the share page are rendered as web pages (sandboxed; they cannot read your login state).
+
+**Enable it**: add a Worker secret `API_TOKEN` (use a long random string, e.g. `openssl rand -hex 24`). While it is unset the endpoint returns `503`.
+
+**Auth**: header `Authorization: Bearer <token>`, compared in constant time with `API_TOKEN`. Missing or wrong token returns `401`.
+
+**Parameters** (`multipart/form-data`):
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `content` | one of `content` / `file` | Memo text (Markdown). `#tags` are detected like in normal memos |
+| `file` | one of `content` / `file` | Attachment; repeat for several; any type (images are stored as attachments too); `files` is accepted as an alias |
+| `expires` | no | Share-link lifetime in seconds. `0` or omitted = never expires; otherwise minimum `60`. Alias: `expirationTtl` |
+
+Text-only memos can also be sent as JSON: `Content-Type: application/json`, body `{"content": "...", "expires": 3600}`.
+
+> The examples keep the token in an environment variable: `export MEMOS_TOKEN='your-token'`. Never write the real token into files or commits.
+
+```bash
+# 1) Text only (never expires)
+curl -X POST https://<your-domain>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'content=Today notes #journal'
+
+# 1b) Text only, as JSON
+curl -X POST https://<your-domain>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"hello from json","expires":3600}'
+
+# 2) One file
+curl -X POST https://<your-domain>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'content=Weekly report' -F 'file=@report.html'
+
+# 3) Several HTML files (the share page renders each one)
+curl -X POST https://<your-domain>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'content=Two pages' -F 'file=@page-a.html' -F 'file=@page-b.html'
+
+# 4) Custom expiry: the share link stops working after 24 h (86400 s)
+curl -X POST https://<your-domain>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'file=@chart.html' -F 'expires=86400'
+```
+
+**Success response** (`201`):
+
+```json
+{
+  "id": 123,
+  "share_url": "https://<your-domain>/share/0f1e2d3c-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "expires_in": 0,
+  "files": [
+    { "name": "page-a.html", "size": 2048, "type": "text/html" },
+    { "name": "page-b.html", "size": 1024, "type": "text/html" }
+  ]
+}
+```
+
+`expires_in` is the share link lifetime in seconds; `0` means never expires. Only the share link expires; the memo and its attachments stay in your notes.
+
+**Error responses** (JSON: `{"error": "..."}`):
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Bad input: neither `content` nor `file`, `expires` not an integer or below 60 (and not 0), unparsable body |
+| `401` | Missing or wrong Bearer token |
+| `405` | Not a POST |
+| `413` | Body too large (about 100 MB, bounded by Workers request limits) |
+| `415` | Content-Type is neither `multipart/form-data` nor `application/json` |
+| `503` | `API_TOKEN` is not configured; endpoint disabled |
+| `500` | Server error (a half-created memo is rolled back) |
 
 ## 💡 Tips
 

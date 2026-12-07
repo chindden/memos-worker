@@ -78,6 +78,7 @@
 	| `TELEGRAM_BOT_TOKEN`    | (可选) Telegram 机器人的 Token       |
 	| `TELEGRAM_WEBHOOK_SECRET` | (可选) 一个随机长字符串用于 Webhook 验证 |
 	| `AUTHORIZED_TELEGRAM_IDS` | (可选) 授权使用机器人的 Telegram 用户 ID |
+	| `API_TOKEN`             | (可选) 启用「发布 API」的 Bearer Token，见下文「发布 API」 |
 
 2.  重新部署，让所有配置生效。
 
@@ -99,6 +100,81 @@
 >
 > 1. 克隆仓库到本地，把KV D1 R2的配置填入到wrangler.toml里面
 > 2. 执行`npx wrangler deploy`
+
+## 📮 发布 API（用脚本/命令行一条请求发 memo 并拿到分享链接）
+
+`POST /api/v1/memos` 用一次请求创建一条 memo（可带多个任意类型的附件，包括 `.html`），并自动生成公开分享链接。分享页上的 `.html` 附件会按网页渲染（沙箱运行，读不到本站登录状态）。
+
+**启用方式**：给 Worker 添加机密变量 `API_TOKEN`（建议 32 位以上随机字符串，例如 `openssl rand -hex 24`）。未设置时该接口返回 `503`。
+
+**认证**：请求头 `Authorization: Bearer <token>`，与 `API_TOKEN` 做恒定时间比较；缺少或错误返回 `401`。
+
+**参数**（`multipart/form-data`）：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `content` | 与 `file` 至少一个 | memo 正文（Markdown），其中的 `#标签` 会和普通 memo 一样被识别 |
+| `file` | 与 `content` 至少一个 | 附件，可重复多次，任意类型（图片也会作为附件保存）；也接受字段名 `files` |
+| `expires` | 否 | 分享链接有效期（秒）。`0` 或不填 = 永不过期；非 0 时最小 `60`。同义字段 `expirationTtl` |
+
+仅文本时也可用 JSON：`Content-Type: application/json`，body 为 `{"content": "...", "expires": 3600}`。
+
+> 下面的示例用环境变量保存 token：`export MEMOS_TOKEN='你的token'`，不要把真实 token 写进文件或提交到仓库。
+
+```bash
+# 1) 纯文本（永不过期）
+curl -X POST https://<你的域名>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'content=今天的记录 #日记'
+
+# 1b) 纯文本，JSON 方式
+curl -X POST https://<你的域名>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"hello from json","expires":3600}'
+
+# 2) 单个文件
+curl -X POST https://<你的域名>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'content=本周报告' -F 'file=@report.html'
+
+# 3) 多个 HTML 文件（分享页会直接渲染每个页面）
+curl -X POST https://<你的域名>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'content=两个页面' -F 'file=@page-a.html' -F 'file=@page-b.html'
+
+# 4) 自定义有效期：24 小时（86400 秒）后分享链接失效
+curl -X POST https://<你的域名>/api/v1/memos \
+  -H "Authorization: Bearer $MEMOS_TOKEN" \
+  -F 'file=@chart.html' -F 'expires=86400'
+```
+
+**成功响应**（`201`）：
+
+```json
+{
+  "id": 123,
+  "share_url": "https://<你的域名>/share/0f1e2d3c-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "expires_in": 0,
+  "files": [
+    { "name": "page-a.html", "size": 2048, "type": "text/html" },
+    { "name": "page-b.html", "size": 1024, "type": "text/html" }
+  ]
+}
+```
+
+`expires_in` 为分享链接有效秒数，`0` 表示永不过期。注意：过期的只是分享链接，memo 本身和附件仍保留在你的笔记里。
+
+**错误响应**（JSON：`{"error": "..."}`）：
+
+| 状态码 | 含义 |
+| --- | --- |
+| `400` | 参数错误：`content` 和 `file` 都没有、`expires` 不是整数或小于 60 且非 0、JSON/表单无法解析 |
+| `401` | 缺少或错误的 Bearer token |
+| `405` | 不是 POST |
+| `413` | 请求体过大（上限约 100MB，受 Workers 请求体限制） |
+| `415` | Content-Type 不是 `multipart/form-data` 或 `application/json` |
+| `503` | 未配置 `API_TOKEN`，接口未启用 |
+| `500` | 服务器内部错误（已创建的半成品会被回滚） |
 
 ## 💡 使用技巧
 
