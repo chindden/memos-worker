@@ -1746,6 +1746,18 @@ async function handlePublicFileRequest(publicId, request, env) {
 	headers.set('Cache-Control', 'public, max-age=86400, immutable');
 
 	headers.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+	// 公开分享的 HTML：直接按网页渲染（沙箱不含 allow-same-origin，读不到本站状态）。
+	// 用户接受已有 HTML 分享链接行为会从“源码/纯文本”变为渲染页面。
+	const isHtmlFile = /\.html?$/i.test(fileName || '');
+	if (isHtmlFile) {
+		headers.set('Content-Type', 'text/html; charset=utf-8');
+		headers.set('Content-Security-Policy', 'sandbox allow-scripts allow-popups allow-forms allow-modals');
+		headers.set('X-Content-Type-Options', 'nosniff');
+		headers.set('Referrer-Policy', 'no-referrer');
+		headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
+		return new Response(object.body, { headers });
+	}
+
 	const textLikeExtensions = ['txt', 'md', 'log', 'json', 'js', 'css', 'html', 'xml', 'yaml', 'yml', 'py', 'sh', 'rb', 'go', 'java', 'c', 'cpp'];
 	if ((contentType || '').startsWith('text/') || textLikeExtensions.includes((fileName || '').split('.').pop().toLowerCase())) {
 		headers.set('Content-Type', 'text/plain; charset=utf-8');
