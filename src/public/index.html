@@ -1234,6 +1234,19 @@
 	color: #bbb;
 	text-decoration: none;
   }
+  /* HTML 预览的关闭按钮：放进顶栏内垂直居中（原来复用图片预览的 top:15px，且继承 line-height:1.6，× 会掉到 iframe 右上角） */
+  #html-preview-close {
+	top: 0;
+	right: 20px;
+	width: 44px;
+	height: 43px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 30px;
+	font-weight: normal;
+	line-height: 1;
+  }
   #image-preview-caption {
 	display: block;
 	width: 100%;
